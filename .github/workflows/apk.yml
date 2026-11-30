@@ -1,0 +1,13 @@
+name: Compilar APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23 openjdk-21-jdk zip
+      - run: sh build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BTX-Prompt
+          path: out/BTX-Prompt.apk
