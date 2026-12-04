@@ -10,11 +10,15 @@ import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileNotFoundException;
 
-/** Permite compartilhar uma gravação (somente leitura) com o app escolhido. */
+/** Permite compartilhar uma gravação de áudio ou vídeo (somente leitura) com o app escolhido. */
 public class AudioProvider extends ContentProvider {
     static Uri uriFor(File f) {
         return new Uri.Builder().scheme("content").authority("br.com.btx.prompt.files")
                 .appendPath(f.getName()).build();
+    }
+
+    static String mimeFor(String name) {
+        return name.endsWith(".wav") ? "audio/wav" : name.endsWith(".mp4") ? "video/mp4" : "audio/mp4";
     }
 
     private File fileFor(Uri uri) throws FileNotFoundException {
@@ -30,7 +34,7 @@ public class AudioProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public String getType(Uri uri) {
-        return String.valueOf(uri.getLastPathSegment()).endsWith(".wav") ? "audio/wav" : "audio/mp4";
+        return mimeFor(String.valueOf(uri.getLastPathSegment()));
     }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {

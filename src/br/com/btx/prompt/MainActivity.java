@@ -9,6 +9,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.content.ActivityNotFoundException;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -28,6 +30,7 @@ import android.os.SystemClock;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.KeyEvent;
+import android.view.TextureView;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -56,22 +59,29 @@ import java.util.Date;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
-    private static final int REQ_MIC = 1, REQ_EXPORT = 2;
+    private static final int REQ_MIC = 1, REQ_EXPORT = 2, REQ_CAMERA = 3;
     private static final int IDLE = 0, COUNTDOWN = 1, RECORDING = 2, PAUSED = 3;
     private static final int ACCENT = 0xFFFFC107, RED = 0xFFE53935,
             SURFACE = 0xFF17171C, SURFACE_HIGH = 0xFF24242B, MUTED = 0xFF9A9AA5, BACKGROUND = 0xFF08080A;
-    private static final String SAMPLE_TEXT = "Bem-vindo ao BTX Prompt!\n\n"
+    private static final String SAMPLE_TEXT = "Bem-vindo ao BTX Prompt Plus!\n\n"
             + "Toque em Scripts para criar e salvar os seus roteiros.\n\n"
-            + "Escolha a qualidade da gravação, ajuste o tamanho da letra e a velocidade "
-            + "da rolagem. Depois toque no botão vermelho.\n\n"
-            + "Após a contagem regressiva, o texto sobe sozinho enquanto a sua voz é gravada.\n\n"
+            + "Escolha Áudio para gravar só a voz, ou Vídeo para se filmar com a câmera "
+            + "enquanto lê este texto, que fica por cima da imagem.\n\n"
+            + "Ajuste o tamanho da letra e a velocidade da rolagem. Depois toque no botão vermelho.\n\n"
+            + "Após a contagem regressiva, o texto sobe sozinho enquanto você grava.\n\n"
+            + "O texto aparece só na tela: ele não entra no vídeo gravado.\n\n"
             + "Você pode arrastar o texto com o dedo a qualquer momento.";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private ScriptStore store;
     private TextView scriptTitle;
-    private int state = IDLE, quality = 2, speed = 30, countdown;
+    private int state = IDLE, quality = 2, videoQuality = 0, speed = 30, countdown;
+    private boolean videoMode, recordingVideo;
+    private TextureView cameraView;
+    private VideoCamera camera;
+    private TextView modeAudio, modeVideo;
+    private LinearLayout segments;
     private MediaRecorder mediaRecorder;
     private WavRecorder wavRecorder;
     private File currentFile, exportFile;
@@ -89,7 +99,7 @@ public class MainActivity extends Activity {
     private View recordIcon;
     private TextView editAction, middleAction, topAction, filesAction;
     private Dialog settingsDialog;
-    private final TextView[] qualityButtons = new TextView[Quality.ALL.length];
+    private TextView[] qualityButtons = new TextView[0];
 
     static File recordingsDir(Context c) {
         File dir = new File(c.getFilesDir(), "gravacoes");
@@ -102,13 +112,37 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("btx", MODE_PRIVATE);
         quality = Math.max(0, Math.min(Quality.ALL.length - 1, prefs.getInt("quality", 2)));
         speed = prefs.getInt("speed", 30);
+        videoMode = prefs.getBoolean("video", false);
+        videoQuality = Math.max(0, Math.min(VideoQuality.ALL.length - 1, prefs.getInt("vquality", 0)));
         String path = saved == null ? null : saved.getString("export");
         if (path != null) exportFile = new File(path);
         store = new ScriptStore(prefs, SAMPLE_TEXT);
         buildUi();
         showCurrentScript();
-        selectQuality(quality);
+        setMode(videoMode);
         updateControls();
+    }
+
+    private boolean granted(String permission) {
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private int displayRotation() { return getWindowManager().getDefaultDisplay().getRotation(); }
+
+    @Override protected void onStart() {
+        super.onStart();
+        openCameraIfNeeded();
+    }
+
+    private void openCameraIfNeeded() {
+        if (videoMode && granted(Manifest.permission.CAMERA)) {
+            camera.open(!prefs.getBoolean("backCamera", false), displayRotation());
+        }
+    }
+
+    @Override public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        camera.setDisplayRotation(displayRotation());
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -167,7 +201,7 @@ public class MainActivity extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(4), 0, 0, 0);
-        TextView title = label("BTX Prompt", 20, ACCENT);
+        TextView title = label("BTX Prompt Plus", 20, ACCENT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         LinearLayout pill = new LinearLayout(this);
@@ -193,6 +227,11 @@ public class MainActivity extends Activity {
         FrameLayout stage = new FrameLayout(this);
         stage.setBackground(shape(SURFACE, 18));
         stage.setClipToOutline(true);
+        cameraView = new TextureView(this);
+        stage.addView(cameraView, new FrameLayout.LayoutParams(-1, -1));
+        camera = new VideoCamera(this, cameraView, handler, new VideoCamera.Listener() {
+            @Override public void onCameraError(String message) { cameraFailed(message); }
+        });
         scroll = new ScrollView(this) {
             @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) {
                 int action = e.getActionMasked();
@@ -236,23 +275,22 @@ public class MainActivity extends Activity {
         // Seletor de qualidade (somente com o gravador parado).
         qualityBox = new LinearLayout(this);
         qualityBox.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout segments = new LinearLayout(this);
+        LinearLayout modes = new LinearLayout(this);
+        modes.setBackground(shape(SURFACE, 16));
+        modes.setPadding(dp(4), dp(4), dp(4), dp(4));
+        modeAudio = segment("Áudio", new View.OnClickListener() {
+            @Override public void onClick(View v) { setMode(false); }
+        });
+        modeVideo = segment("Vídeo", new View.OnClickListener() {
+            @Override public void onClick(View v) { setMode(true); }
+        });
+        modes.addView(modeAudio, new LinearLayout.LayoutParams(0, dp(40), 1));
+        modes.addView(modeVideo, new LinearLayout.LayoutParams(0, dp(40), 1));
+        qualityBox.addView(modes);
+        segments = new LinearLayout(this);
         segments.setBackground(shape(SURFACE, 16));
         segments.setPadding(dp(4), dp(4), dp(4), dp(4));
-        for (int i = 0; i < qualityButtons.length; i++) {
-            final int index = i;
-            TextView t = label(Quality.ALL[i].name, 14, Color.WHITE);
-            t.setGravity(Gravity.CENTER);
-            t.setSingleLine(true);
-            t.setClickable(true);
-            t.setFocusable(true);
-            t.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { selectQuality(index); }
-            });
-            qualityButtons[i] = t;
-            segments.addView(t, new LinearLayout.LayoutParams(0, dp(40), 1));
-        }
-        qualityBox.addView(segments);
+        qualityBox.addView(segments, margins(-1, -2, 6));
         qualityInfo = label("", 11, MUTED);
         qualityInfo.setGravity(Gravity.CENTER);
         qualityBox.addView(qualityInfo, margins(-1, -2, 4));
@@ -282,7 +320,7 @@ public class MainActivity extends Activity {
         topAction = action(R.drawable.ic_top, "Início", new View.OnClickListener() {
             @Override public void onClick(View v) { scroll.scrollTo(0, 0); }
         });
-        filesAction = action(R.drawable.ic_list, "Áudios", new View.OnClickListener() {
+        filesAction = action(R.drawable.ic_list, "Gravações", new View.OnClickListener() {
             @Override public void onClick(View v) { showRecordings(); }
         });
 
@@ -385,6 +423,32 @@ public class MainActivity extends Activity {
         });
         sheet.addView(mirror, margins(-1, dp(48), 12));
 
+        if (videoMode) {
+            int dim = prefs.getInt("dim", 45);
+            final TextView dimLabel = label("Escurecer a câmera atrás do texto: " + dim + "%", 14, MUTED);
+            sheet.addView(dimLabel, margins(-1, -2, 10));
+            sheet.addView(seekBar("Escurecer a câmera", 90, dim, new IntConsumer() {
+                @Override public void accept(int v) {
+                    prefs.edit().putInt("dim", v).apply();
+                    dimLabel.setText("Escurecer a câmera atrás do texto: " + v + "%");
+                    updateStage();
+                }
+            }), margins(-1, dp(40), 0));
+
+            Switch back = new Switch(this);
+            back.setText("Usar a câmera traseira");
+            back.setTextColor(Color.WHITE);
+            back.setTextSize(14);
+            back.setChecked(prefs.getBoolean("backCamera", false));
+            back.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                @Override public void onCheckedChanged(CompoundButton b, boolean on) {
+                    prefs.edit().putBoolean("backCamera", on).apply();
+                    openCameraIfNeeded();
+                }
+            });
+            sheet.addView(back, margins(-1, dp(48), 4));
+        }
+
         ScrollView container = new ScrollView(this);
         container.addView(sheet);
         settingsDialog = new Dialog(this);
@@ -398,17 +462,85 @@ public class MainActivity extends Activity {
         window.setLayout(-1, -2);
     }
 
-    private void selectQuality(int index) {
-        quality = index;
-        prefs.edit().putInt("quality", index).apply();
-        for (int i = 0; i < qualityButtons.length; i++) {
-            boolean selected = i == index;
-            qualityButtons[i].setBackground(touchable(selected ? shape(ACCENT, 12) : null));
-            qualityButtons[i].setTextColor(selected ? Color.BLACK : Color.WHITE);
-            qualityButtons[i].setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            qualityButtons[i].setSelected(selected);
+    private TextView segment(String text, View.OnClickListener click) {
+        TextView t = label(text, 14, Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setClickable(true);
+        t.setFocusable(true);
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    private void highlight(TextView t, boolean selected) {
+        t.setBackground(touchable(selected ? shape(ACCENT, 12) : null));
+        t.setTextColor(selected ? Color.BLACK : Color.WHITE);
+        t.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        t.setSelected(selected);
+    }
+
+    /** Alterna entre gravar só a voz e gravar vídeo com a câmera atrás do texto. */
+    private void setMode(boolean video) {
+        if (state != IDLE) return;
+        if (video && !granted(Manifest.permission.CAMERA)) {
+            requestPermissions(new String[] {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, REQ_CAMERA);
+            video = false;
         }
-        qualityInfo.setText(Quality.ALL[index].description());
+        videoMode = video;
+        prefs.edit().putBoolean("video", video).apply();
+        highlight(modeAudio, !video);
+        highlight(modeVideo, video);
+        segments.removeAllViews();
+        int count = video ? VideoQuality.ALL.length : Quality.ALL.length;
+        qualityButtons = new TextView[count];
+        for (int i = 0; i < count; i++) {
+            final int index = i;
+            TextView t = segment(video ? VideoQuality.ALL[i].name : Quality.ALL[i].name, new View.OnClickListener() {
+                @Override public void onClick(View v) { selectQuality(index); }
+            });
+            qualityButtons[i] = t;
+            segments.addView(t, new LinearLayout.LayoutParams(0, dp(40), 1));
+        }
+        selectQuality(video ? videoQuality : quality);
+        updateStage();
+        if (video) openCameraIfNeeded(); else camera.close();
+    }
+
+    /** No modo vídeo a câmera aparece no palco e o texto ganha um fundo escuro translúcido por cima. */
+    private void updateStage() {
+        cameraView.setVisibility(videoMode ? View.VISIBLE : View.GONE);
+        int dim = prefs.getInt("dim", 45);
+        scroll.setBackgroundColor(videoMode ? Color.argb(dim * 255 / 100, 0, 0, 0) : Color.TRANSPARENT);
+        if (videoMode) script.setShadowLayer(dp(3), 0, dp(1), Color.BLACK);
+        else script.setShadowLayer(0, 0, 0, 0);
+        countdownView.setBackgroundColor(videoMode ? 0x88000000 : 0xDD000000);
+    }
+
+    private void cameraFailed(String message) {
+        toast(message);
+        if (state == COUNTDOWN && recordingVideo) {
+            handler.removeCallbacks(countdownStep);
+            countdownView.setVisibility(View.GONE);
+            recordingVideo = false;
+            state = IDLE;
+            unlockOrientation();
+            updateControls();
+        }
+    }
+
+    private void unlockOrientation() { setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED); }
+
+    private void selectQuality(int index) {
+        if (videoMode) {
+            videoQuality = index;
+            prefs.edit().putInt("vquality", index).apply();
+            qualityInfo.setText(VideoQuality.ALL[index].description());
+        } else {
+            quality = index;
+            prefs.edit().putInt("quality", index).apply();
+            qualityInfo.setText(Quality.ALL[index].description());
+        }
+        for (int i = 0; i < qualityButtons.length; i++) highlight(qualityButtons[i], i == index);
     }
 
     private void updateControls() {
@@ -442,24 +574,56 @@ public class MainActivity extends Activity {
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
     private void requestStart() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+        boolean mic = granted(Manifest.permission.RECORD_AUDIO);
+        boolean cam = !videoMode || granted(Manifest.permission.CAMERA);
+        if (!mic || !cam) {
+            requestPermissions(videoMode
+                    ? new String[] {Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA}
+                    : new String[] {Manifest.permission.RECORD_AUDIO}, REQ_MIC);
             return;
         }
+        if (videoMode && !camera.isReady()) {
+            openCameraIfNeeded();
+            toast("A câmera ainda não está pronta. Tente de novo em instantes.");
+            return;
+        }
+        stopPlayback();
         state = COUNTDOWN;
         countdown = 3;
         scroll.scrollTo(0, 0);
+        countdownView.setText("");
         countdownView.setVisibility(View.VISIBLE);
         updateControls();
-        countdownStep.run();
+        if (!videoMode) {
+            countdownStep.run();
+            return;
+        }
+        // Prepara a câmera durante a contagem para o vídeo começar sem atraso.
+        recordingVideo = true;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LOCKED);
+        VideoQuality q = VideoQuality.ALL[videoQuality];
+        currentFile = new File(recordingsDir(this), "BTX_" + stamp() + "_video" + q.tag + ".mp4");
+        camera.prepareRecording(currentFile, q, new Runnable() {
+            @Override public void run() {
+                if (state == COUNTDOWN && recordingVideo) countdownStep.run(); else camera.cancelRecording();
+            }
+        });
+    }
+
+    private static String stamp() {
+        return new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] results) {
-        if (code != REQ_MIC) return;
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-            requestStart();
+        if (code != REQ_MIC && code != REQ_CAMERA) return;
+        boolean all = results.length > 0;
+        for (int r : results) all &= r == PackageManager.PERMISSION_GRANTED;
+        if (all) {
+            if (code == REQ_CAMERA) setMode(true); else requestStart();
         } else {
-            toast("Sem acesso ao microfone. Libere em Configurações > Apps > BTX Prompt > Permissões.");
+            toast(code == REQ_CAMERA || videoMode
+                    ? "Para gravar vídeo, libere a câmera e o microfone em Configurações > Apps > BTX Prompt Plus > Permissões."
+                    : "Sem acesso ao microfone. Libere em Configurações > Apps > BTX Prompt Plus > Permissões.");
         }
     }
 
@@ -480,16 +644,27 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(countdownStep);
         countdownView.setVisibility(View.GONE);
         state = IDLE;
+        if (recordingVideo) {
+            recordingVideo = false;
+            camera.cancelRecording();
+            unlockOrientation();
+        }
         updateControls();
     }
 
     private void startRecording() {
-        stopPlayback();
         Quality q = Quality.ALL[quality];
-        String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
-        currentFile = new File(recordingsDir(this), "BTX_" + stamp + "_" + q.tag + q.extension());
+        if (!recordingVideo) {
+            currentFile = new File(recordingsDir(this), "BTX_" + stamp() + "_" + q.tag + q.extension());
+        }
         try {
-            if (q.isWav()) {
+            if (recordingVideo) {
+                mediaRecorder = camera.recorder();
+                mediaRecorder.setOnErrorListener(new MediaRecorder.OnErrorListener() {
+                    @Override public void onError(MediaRecorder mr, int what, int extra) { stopRecording(); }
+                });
+                mediaRecorder.start();
+            } else if (q.isWav()) {
                 WavRecorder w = new WavRecorder(currentFile, q.sampleRate);
                 w.start();
                 wavRecorder = w;
@@ -509,11 +684,19 @@ public class MainActivity extends Activity {
                 mediaRecorder.start();
             }
         } catch (IOException | RuntimeException e) {
-            if (mediaRecorder != null) { mediaRecorder.release(); mediaRecorder = null; }
+            if (recordingVideo) {
+                mediaRecorder = null;
+                recordingVideo = false;
+                camera.cancelRecording();
+                unlockOrientation();
+            } else if (mediaRecorder != null) {
+                mediaRecorder.release();
+                mediaRecorder = null;
+            }
             currentFile.delete();
             state = IDLE;
             updateControls();
-            toast("Não foi possível gravar nesta qualidade. Verifique se outro app está usando o microfone.");
+            toast("Não foi possível gravar nesta qualidade. Verifique se outro app está usando o microfone ou a câmera.");
             return;
         }
         state = RECORDING;
@@ -584,7 +767,12 @@ public class MainActivity extends Activity {
         if (state != RECORDING && state != PAUSED) return;
         handler.removeCallbacks(tick);
         boolean ok = true;
-        if (wavRecorder != null) {
+        if (recordingVideo) {
+            ok = camera.stopRecording();
+            mediaRecorder = null;
+            recordingVideo = false;
+            unlockOrientation();
+        } else if (wavRecorder != null) {
             ok = wavRecorder.stop();
             wavRecorder = null;
         } else if (mediaRecorder != null) {
@@ -596,14 +784,15 @@ public class MainActivity extends Activity {
         level.setProgress(0);
         updateControls();
         if (!ok) currentFile.delete();
-        toast(ok ? "Gravação salva. Veja em Áudios." : "Gravação muito curta ou com erro; não foi salva.");
+        toast(ok ? "Gravação salva. Veja em Gravações." : "Gravação muito curta ou com erro; não foi salva.");
     }
 
-    /** Ao sair da tela o Android corta o microfone, então a gravação é encerrada e salva. */
+    /** Ao sair da tela o Android corta o microfone e a câmera, então a gravação é encerrada e salva. */
     @Override protected void onStop() {
         if (state == COUNTDOWN) cancelCountdown();
         else stopRecording();
         stopPlayback();
+        camera.close();
         super.onStop();
     }
 
@@ -840,15 +1029,18 @@ public class MainActivity extends Activity {
             names[i] = files[i].getName() + "\n"
                     + String.format(new Locale("pt", "BR"), "%.1f MB", files[i].length() / 1e6);
         }
-        new AlertDialog.Builder(this).setTitle("Gravações")
+        new AlertDialog.Builder(this).setTitle("Gravações (áudio e vídeo)")
                 .setItems(names, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int i) { showActions(files[i]); }
                 })
                 .setNegativeButton("Fechar", null).show();
     }
 
+    private static boolean isVideo(File f) { return f.getName().endsWith(".mp4"); }
+
     private void showActions(final File file) {
-        String[] actions = {"Ouvir", "Compartilhar", "Salvar cópia no celular", "Excluir"};
+        String[] actions = {isVideo(file) ? "Assistir" : "Ouvir", "Compartilhar",
+                isVideo(file) ? "Salvar vídeo no celular" : "Salvar cópia no celular", "Excluir"};
         new AlertDialog.Builder(this).setTitle(file.getName())
                 .setItems(actions, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int i) {
@@ -865,6 +1057,14 @@ public class MainActivity extends Activity {
 
     private void play(File file) {
         stopPlayback();
+        if (isVideo(file)) {
+            Uri uri = AudioProvider.uriFor(file);
+            Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(file))
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try { startActivity(view); }
+            catch (ActivityNotFoundException e) { toast("Nenhum app para reproduzir vídeo. Use Compartilhar."); }
+            return;
+        }
         player = new MediaPlayer();
         try {
             player.setDataSource(file.getAbsolutePath());
@@ -890,7 +1090,7 @@ public class MainActivity extends Activity {
         if (player != null) { player.release(); player = null; }
     }
 
-    private String mime(File f) { return f.getName().endsWith(".wav") ? "audio/wav" : "audio/mp4"; }
+    private String mime(File f) { return AudioProvider.mimeFor(f.getName()); }
 
     private void share(File file) {
         Uri uri = AudioProvider.uriFor(file);
