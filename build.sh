@@ -17,6 +17,7 @@ KS=btx.keystore
 if [ -f "$KS" ]; then
   : "${BTX_KS_PASS:?defina BTX_KS_PASS com a senha da chave}"
 else
+  echo "AVISO: btx.keystore não encontrado; usando chave temporária. O Play Protect tratará o APK como app desconhecido." >&2
   KS=out/teste.keystore
   BTX_KS_PASS=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   keytool -genkeypair -keystore "$KS" -storepass "$BTX_KS_PASS" -keypass "$BTX_KS_PASS" \
