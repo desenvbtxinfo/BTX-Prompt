@@ -90,11 +90,12 @@ public class MainActivity extends Activity {
     private float scrollRemainder;
     private boolean touching;
 
-    private TextView script, qualityInfo, timer, status, countdownView, speedValue;
+    private TextView script, qualityInfo, timer, status, countdownView, speedValue, sizeValue;
     private ScrollView scroll;
     private ProgressBar level;
     private LinearLayout qualityBox, speedRow;
-    private SeekBar liveSpeedBar;
+    private SeekBar liveSpeedBar, liveSizeBar;
+    private LinearLayout sizeRow;
     private FrameLayout recordButton;
     private View recordIcon;
     private TextView editAction, middleAction, topAction, filesAction;
@@ -303,10 +304,16 @@ public class MainActivity extends Activity {
             @Override public void accept(int v) { setSpeed(v); }
         });
         speedValue = label("", 12, MUTED);
-        speedValue.setGravity(Gravity.CENTER);
-        speedRow.addView(speedValue);
-        speedRow.addView(liveSpeedBar, new LinearLayout.LayoutParams(-1, dp(40)));
+        speedRow.addView(controlRow(speedValue, liveSpeedBar));
+        // Tamanho da letra ao alcance no modo vídeo, para ajustar olhando a câmera.
+        liveSizeBar = seekBar("Tamanho da letra", 46, prefs.getInt("size", 28) - 18, new IntConsumer() {
+            @Override public void accept(int v) { setTextSize(v + 18); }
+        });
+        sizeValue = label("", 12, MUTED);
+        sizeRow = controlRow(sizeValue, liveSizeBar);
+        speedRow.addView(sizeRow);
         root.addView(speedRow, margins(-1, -2, 4));
+        setTextSize(prefs.getInt("size", 28));
         setSpeed(speed);
 
         editAction = action(R.drawable.ic_edit, "Scripts", new View.OnClickListener() {
@@ -372,10 +379,27 @@ public class MainActivity extends Activity {
         return bar;
     }
 
+    /** Nome e valor à esquerda, barra à direita, em uma linha só. */
+    private LinearLayout controlRow(TextView name, SeekBar bar) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        name.setSingleLine(true);
+        row.addView(name, new LinearLayout.LayoutParams(dp(104), -2));
+        row.addView(bar, new LinearLayout.LayoutParams(0, dp(36), 1));
+        return row;
+    }
+
+    private void setTextSize(int sp) {
+        script.setTextSize(sp);
+        prefs.edit().putInt("size", sp).apply();
+        sizeValue.setText("Letra: " + sp);
+        liveSizeBar.setProgress(sp - 18);
+    }
+
     private void setSpeed(int value) {
         speed = value;
         prefs.edit().putInt("speed", value).apply();
-        speedValue.setText("Velocidade da rolagem: " + value);
+        speedValue.setText("Velocidade: " + value);
         liveSpeedBar.setProgress(value);
     }
 
@@ -404,9 +428,8 @@ public class MainActivity extends Activity {
         sheet.addView(sizeLabel, margins(-1, -2, 10));
         sheet.addView(seekBar("Tamanho da letra", 46, size - 18, new IntConsumer() {
             @Override public void accept(int v) {
-                script.setTextSize(v + 18);
+                setTextSize(v + 18);
                 sizeLabel.setText("Tamanho da letra: " + (v + 18));
-                prefs.edit().putInt("size", v + 18).apply();
             }
         }), margins(-1, dp(40), 0));
 
@@ -503,6 +526,7 @@ public class MainActivity extends Activity {
         }
         selectQuality(video ? videoQuality : quality);
         updateStage();
+        updateControls();
         if (video) openCameraIfNeeded(); else camera.close();
     }
 
@@ -547,7 +571,9 @@ public class MainActivity extends Activity {
         boolean idle = state == IDLE;
         boolean canPause = state == RECORDING || state == PAUSED;
         qualityBox.setVisibility(idle ? View.VISIBLE : View.GONE);
-        speedRow.setVisibility(idle ? View.GONE : View.VISIBLE);
+        // No modo vídeo, velocidade e tamanho da letra ficam sempre na tela.
+        speedRow.setVisibility(idle && !videoMode ? View.GONE : View.VISIBLE);
+        sizeRow.setVisibility(videoMode ? View.VISIBLE : View.GONE);
         level.setVisibility(idle ? View.INVISIBLE : View.VISIBLE);
         // INVISIBLE mantém o botão de gravar sempre no centro.
         editAction.setVisibility(idle ? View.VISIBLE : View.INVISIBLE);
