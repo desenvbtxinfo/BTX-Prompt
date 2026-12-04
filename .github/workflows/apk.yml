@@ -6,8 +6,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23 openjdk-21-jdk zip
+      # Assina sempre com a mesma chave (btx.keystore) quando os segredos existem.
+      # Sem eles, cada build sai com uma chave nova e o Android trata o APK como um app desconhecido.
+      - name: Restaurar a chave de assinatura
+        env:
+          BTX_KEYSTORE_BASE64: ${{ secrets.BTX_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$BTX_KEYSTORE_BASE64" ]; then
+            echo "$BTX_KEYSTORE_BASE64" | base64 -d > btx.keystore
+          else
+            echo "::warning::Segredo BTX_KEYSTORE_BASE64 ausente: o APK será assinado com uma chave temporária de teste."
+          fi
       - run: sh build.sh
+        env:
+          BTX_KS_PASS: ${{ secrets.BTX_KS_PASS }}
+      - run: rm -f btx.keystore
+        if: always()
       - uses: actions/upload-artifact@v4
         with:
-          name: BTX-Prompt
+          name: BTX-Prompt-Plus
           path: out/BTX-Prompt.apk
